@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { COLORS, GRID, PLANTS, ZOMBIES } from '../constants';
+import { COLORS, GRID, PLANTS, ZOMBIES, ABILITIES } from '../constants';
 import { levelData } from '../mock/levelData';
 
 export class PlayScene extends Phaser.Scene {
@@ -36,6 +36,9 @@ export class PlayScene extends Phaser.Scene {
         this.physics.add.overlap(this.bullets, this.zombies, this.handleBulletHit, null, this);
 
         this.createParticles();
+
+        // 僵尸能力分发表：键对应 constants.ZOMBIES 中的 ability 字段
+        this.zombieAbilities = this.createZombieAbilities();
 
         this.time.addEvent({
             delay: 4500,
@@ -152,11 +155,22 @@ export class PlayScene extends Phaser.Scene {
                 }
             });
 
-            if (blockingPlant) {
+            // 能力钩子：每帧都会跑到；返回 true 表示本帧移动/攻击由能力接管
+            const abilityHandled = zombie.abilityUpdate
+                ? zombie.abilityUpdate(time, delta, blockingPlant)
+                : false;
+
+            if (abilityHandled) {
+                // 能力接管中（如撑杆跳腾空），跳过基础移动/攻击
+            } else if (blockingPlant) {
                 zombie.body.setVelocityX(0);
                 this.handleZombieAttack(zombie, blockingPlant, time);
             } else {
-                const speedMult = zombie.isSlowed ? 0.5 : 1;
+                // 移速合成规则：基础速度（constants 定义，不覆盖）× 狂暴倍率 × 减速系数。
+                // 寒冰减速（×0.5）与狂暴倍率（rageSpeedMult，如 ×3）按乘法叠加，两者独立生效、
+                // 互不取消——狂暴僵尸中寒冰弹后以 1.5 倍原速移动，减速消退后恢复全速狂暴；
+                // 冰冻（isFrozen）优先级最高，期间完全定身（上方已 return）。
+                const speedMult = (zombie.isSlowed ? 0.5 : 1) * (zombie.rageSpeedMult || 1);
                 zombie.body.setVelocityX(-zombie.speed * speedMult);
             }
         });
@@ -331,6 +345,126 @@ export class PlayScene extends Phaser.Scene {
         sun.on('pointerdown', () => this.collectSun(sun));
     }
 
+    // 僵尸能力分发表。每只带能力的僵尸按 ZOMBIES[type].ability 字符串键查表，数值取 ABILITIES 同名键。
+    // 统一口径（后续 summon、dig 照此对齐，三只一种写法）：
+    //   onSpawn(scene, zombie)                生成时初始化一次性状态/挂件；
+    //   update(scene, zombie, time, delta, blockingPlant)  每帧经 zombie.abilityUpdate 调用，
+    //                                         返回 true 表示本帧移动/攻击由能力接管，基础逻辑跳过；
+    //   onHit(scene, zombie, bullet, damage)  受击分流入口，经 zombie.abilityOnHit 调用，
+    //                                         返回 true 表示伤害被能力吸收，不再扣本体 hp。
+    // 状态切换只做一次（如普通→狂暴）：切换那一刻把表现、色调、倍率全部备妥，
+    // 之后每帧 update 只在新状态里跑，不做重复判定。
+    createZombieAbilities() {
+        const JUMP = ABILITIES.JUMP;
+        const RAGE = ABILITIES.RAGE;
+        return {
+            // 撑杆僵尸：碰到第一株植物时起跳，越过该植物落到其后方继续走，杆子消失
+            jump: {
+                onSpawn: (scene, zombie) => {
+                    zombie.hasJumped = false;
+                    zombie.isJumping = false;
+                    const pole = scene.add.rectangle(zombie.x - 18, zombie.y - 10, 6, 95, JUMP.POLE_COLOR);
+                    zombie.pole = pole;
+                    zombie.once('destroy', () => { if (pole.active) pole.destroy(); });
+                },
+                update: (scene, zombie, time, delta, blockingPlant) => {
+                    if (zombie.pole && zombie.pole.active && !zombie.isJumping) {
+                        zombie.pole.setPosition(zombie.x - 18, zombie.y - 10);
+                    }
+
+                    if (zombie.hasJumped || zombie.isJumping || !blockingPlant) {
+                        return zombie.isJumping;
+                    }
+
+                    zombie.isJumping = true;
+                    zombie.hasJumped = true;
+                    zombie.body.setVelocityX(0);
+
+                    // 杆子消失表现
+                    if (zombie.pole && zombie.pole.active) {
+                        scene.tweens.add({
+                            targets: zombie.pole,
+                            alpha: 0,
+                            angle: -80,
+                            duration: JUMP.POLE_FADE,
+                            onComplete: () => { if (zombie.pole && zombie.pole.active) zombie.pole.destroy(); }
+                        });
+                    }
+
+                    // 越过该植物落到其后方（左侧），落点使该植物不再处于它的啃食范围
+                    const landX = blockingPlant.x - GRID.CELL_SIZE * JUMP.LAND_CELLS;
+                    scene.tweens.add({
+                        targets: zombie,
+                        x: landX,
+                        duration: JUMP.DURATION,
+                        ease: 'Linear',
+                        onComplete: () => { if (zombie.active) zombie.isJumping = false; }
+                    });
+                    scene.tweens.add({
+                        targets: zombie,
+                        y: zombie.y - JUMP.RISE,
+                        duration: JUMP.DURATION / 2,
+                        ease: 'Quad.out',
+                        yoyo: true
+                    });
+
+                    return true;
+                }
+            },
+            // 读报僵尸：报纸是独立血条的挂件，先于本体承伤；
+            // 报纸血量掉光那一刻一次性完成撕报、变色、提速，之后每帧只在狂暴态里跑
+            rage: {
+                onSpawn: (scene, zombie) => {
+                    zombie.newspaperHp = RAGE.NEWSPAPER_HP;
+                    zombie.isEnraged = false;
+                    zombie.rageSpeedMult = 1;
+                    const paper = scene.add.rectangle(zombie.x - 22, zombie.y + 5, 28, 22, 0xfffde7).setAngle(-12);
+                    zombie.paper = paper;
+                    zombie.once('destroy', () => { if (paper.active) paper.destroy(); });
+                },
+                // 受击分流：报纸未破时伤害全部打在报纸上；打爆那一刻完成狂暴切换。
+                // 注意：寒冰弹的减速在分流前已施加（寒气透报），这里只分流伤害。
+                onHit: (scene, zombie, bullet, damage) => {
+                    if (zombie.isEnraged) return false; // 报纸已破，伤害落到本体
+
+                    zombie.newspaperHp -= damage;
+                    if (zombie.paper && zombie.paper.active) {
+                        // 报纸挨打闪烁
+                        scene.tweens.add({ targets: zombie.paper, alpha: 0.4, duration: 60, yoyo: true });
+                    }
+
+                    if (zombie.newspaperHp > 0) return true;
+
+                    // 一次性状态切换：撕报、变色、提速同刻备妥
+                    zombie.isEnraged = true;
+                    zombie.rageSpeedMult = RAGE.SPEED_MULT;
+                    if (zombie.paper && zombie.paper.active) {
+                        scene.tweens.add({
+                            targets: zombie.paper,
+                            alpha: 0,
+                            y: zombie.paper.y + 40,
+                            angle: 70,
+                            duration: RAGE.TEAR_FADE,
+                            onComplete: () => { if (zombie.paper && zombie.paper.active) zombie.paper.destroy(); }
+                        });
+                    }
+                    if (!zombie.isSlowed && !zombie.isFrozen) zombie.setTint(RAGE.TINT);
+                    return true;
+                },
+                update: (scene, zombie) => {
+                    if (zombie.paper && zombie.paper.active && !zombie.isEnraged) {
+                        zombie.paper.setPosition(zombie.x - 22, zombie.y + 5);
+                    }
+                    if (zombie.isEnraged && !zombie.isSlowed && !zombie.isFrozen) {
+                        // 子弹命中会清 tint，狂暴态每帧补回（冰冻/减速色优先）
+                        zombie.setTint(RAGE.TINT);
+                    }
+                    return false;
+                }
+            }
+        };
+    }
+
     spawnZombie() {
         const types = Object.keys(ZOMBIES);
         const typeKey = Phaser.Math.RND.pick(types);
@@ -346,6 +480,21 @@ export class PlayScene extends Phaser.Scene {
         zombie.damage = data.damage;
         zombie.lastAttackTime = 0;
         zombie.isSlowed = false;
+
+        // 按 ZOMBIES 定义里的 ability 字符串键查能力分发表，挂上每帧能力钩子
+        zombie.ability = data.ability || null;
+        const abilityDef = zombie.ability ? this.zombieAbilities[zombie.ability] : null;
+        if (abilityDef) {
+            if (abilityDef.onSpawn) abilityDef.onSpawn(this, zombie);
+            if (abilityDef.update) {
+                zombie.abilityUpdate = (time, delta, blockingPlant) =>
+                    abilityDef.update(this, zombie, time, delta, blockingPlant);
+            }
+            if (abilityDef.onHit) {
+                zombie.abilityOnHit = (bullet, damage) =>
+                    abilityDef.onHit(this, zombie, bullet, damage);
+            }
+        }
 
         this.zombies.add(zombie);
 
@@ -363,6 +512,11 @@ export class PlayScene extends Phaser.Scene {
         }
 
         bullet.destroy();
+
+        // 受击分流入口：能力层先截获伤害（如读报僵尸的报纸挡子弹），
+        // 返回 true 表示伤害已被能力吸收，不再扣本体 hp
+        if (zombie.abilityOnHit && zombie.abilityOnHit(bullet, 20)) return;
+
         zombie.hp -= 20;
         if (!bullet.isIce) zombie.setTint(0xff6666);
         this.time.delayedCall(100, () => { if (zombie.active && !zombie.isSlowed) zombie.clearTint(); });
