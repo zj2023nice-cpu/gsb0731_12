@@ -132,5 +132,33 @@ export class BootScene extends Phaser.Scene {
                 g.fillCircle(49, 22, 3);
             });
         });
+
+        // Pole vault pole accessory (carried by POLE_VAULT, disappears after jump)
+        draw('pole', 8, 90, (g) => {
+            g.fillStyle(0x8d6e63, 1);
+            g.fillRect(2, 0, 4, 90);
+            g.fillStyle(0x6d4c41, 1);
+            g.fillRect(0, 0, 2, 90);
+        });
+
+        // Newspaper carried by NEWSPAPER zombie; destroyed/ripped when rage triggers.
+        const drawNewspaper = (g, w, h) => {
+            g.fillStyle(0xfff9c4, 1);
+            g.fillRect(0, 0, w, h);
+            g.lineStyle(2, 0x8d6e63, 1);
+            g.strokeRect(1, 1, w - 2, h - 2);
+            g.fillStyle(0x333333, 1);
+            g.fillRect(6, 8, w - 12, 6);
+            g.fillStyle(0x999999, 1);
+            for (let i = 0; i < 6; i++) {
+                g.fillRect(6, 22 + i * 7, w - 12, 3);
+            }
+        };
+        draw('newspaper', 46, 56, (g) => drawNewspaper(g, 46, 56));
+        draw('newspaper_left', 24, 56, (g) => drawNewspaper(g, 24, 56));
+        draw('newspaper_right', 22, 56, (g) => {
+            // right half drawn from its own local origin; column lines still read as newsprint
+            drawNewspaper(g, 22, 56);
+        });
     }
 }
