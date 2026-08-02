@@ -76,10 +76,19 @@ export const ZOMBIES = {
     FLAG: { hp: 100, speed: 25, damage: 10, color: COLORS.FLAG, name: '旗帜僵尸' },
     CONEHEAD: { hp: 250, speed: 20, damage: 10, color: COLORS.CONEHEAD, name: '路障僵尸' },
     BUCKETHEAD: { hp: 500, speed: 20, damage: 10, color: COLORS.BUCKETHEAD, name: '铁桶僵尸' },
-    POLE_VAULT: { hp: 200, speed: 40, damage: 10, color: COLORS.POLE_VAULT, name: '撑杆僵尸', ability: 'jump' },
-    NEWSPAPER: { hp: 200, speed: 20, damage: 10, color: COLORS.NEWSPAPER, name: '读报僵尸', ability: 'rage' },
+    POLE_VAULT: { hp: 200, speed: 40, damage: 10, color: COLORS.POLE_VAULT, name: '撑杆僵尸', ability: 'jump', jumpDistance: 70, jumpDuration: 500, jumpHeight: 90 },
+    NEWSPAPER: { hp: 200, speed: 20, damage: 10, color: COLORS.NEWSPAPER, name: '读报僵尸', ability: 'rage', newspaperHp: 200, rageSpeedMult: 2.0, rageTint: 0xff4444 },
     SCREEN_DOOR: { hp: 400, speed: 20, damage: 10, color: COLORS.SCREEN_DOOR, name: '铁门僵尸' },
     FOOTBALL: { hp: 600, speed: 45, damage: 20, color: COLORS.FOOTBALL, name: '橄榄球僵尸' },
     DANCING: { hp: 300, speed: 25, damage: 10, color: COLORS.DANCING, name: '舞者僵尸', ability: 'summon' },
     DIGGER: { hp: 200, speed: 30, damage: 10, color: COLORS.DIGGER, name: '矿工僵尸', ability: 'dig' }
+};
+
+export const STATUS_EFFECTS = {
+    SLOW_DURATION: 5000,
+    SLOW_MULT: 0.5,
+    TINT_SLOW: 0x00bfff,
+    TINT_RAGE: 0xff4444,
+    TINT_RAGE_SLOW: 0xb344ff,
+    TINT_HIT: 0xff6666
 };
