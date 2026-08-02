@@ -35,6 +35,11 @@ export class PlayScene extends Phaser.Scene {
         // Overlap detections
         this.physics.add.overlap(this.bullets, this.zombies, this.handleBulletHit, null, this);
 
+        // Zombie ability dispatch table: keyed by the `ability` string in ZOMBIES.
+        // Every ability-bearing zombie gets a per-frame `abilityUpdate` hook wired
+        // from this table in spawnZombie(). New abilities plug in here.
+        this.zombieAbilities = this.createZombieAbilities();
+
         this.createParticles();
 
         this.time.addEvent({
@@ -152,12 +157,18 @@ export class PlayScene extends Phaser.Scene {
                 }
             });
 
+            // Ability layer: give ability-bearing zombies a chance to act this frame.
+            // If the hook returns true it has taken control of movement this frame,
+            // so the default block/attack/move logic below is skipped.
+            if (zombie.abilityUpdate && zombie.abilityUpdate(time, delta, blockingPlant)) {
+                return;
+            }
+
             if (blockingPlant) {
                 zombie.body.setVelocityX(0);
                 this.handleZombieAttack(zombie, blockingPlant, time);
             } else {
-                const speedMult = zombie.isSlowed ? 0.5 : 1;
-                zombie.body.setVelocityX(-zombie.speed * speedMult);
+                zombie.body.setVelocityX(-zombie.speed * this.getZombieSpeedMultiplier(zombie));
             }
         });
 
@@ -331,6 +342,193 @@ export class PlayScene extends Phaser.Scene {
         sun.on('pointerdown', () => this.collectSun(sun));
     }
 
+    // ---- Zombie ability framework ----------------------------------------
+    // Each entry keys off the `ability` string in ZOMBIES and is an installer
+    // that attaches a per-frame `abilityUpdate(time, delta, blockingPlant)` hook
+    // to the zombie. The hook returns true when it has taken over movement for
+    // this frame (so PlayScene's default walk/attack logic is skipped).
+    createZombieAbilities() {
+        return {
+            // 撑杆跳：碰到第一株植物时越过它，落到后面继续走，只跳一次。
+            jump: (zombie, config) => {
+                zombie.hasVaulted = false;
+                zombie.isVaulting = false;
+                zombie.abilityUpdate = (time, delta, blockingPlant) => {
+                    if (zombie.isVaulting) {
+                        zombie.body.setVelocityX(0);
+                        return true;
+                    }
+                    if (!zombie.hasVaulted && blockingPlant) {
+                        this.poleVault(zombie, blockingPlant);
+                        return true;
+                    }
+                    return false;
+                };
+            },
+            // 狂暴：报纸是一份独立血条，只被子弹打才掉；打光那一刻做一次干净的
+            // 状态切换（撕报 + 变色 + 提速），之后每帧只在狂暴态里合成速度。
+            rage: (zombie, config) => {
+                zombie.paperHp = config.paperHp;
+                zombie.rageSpeedMultiplier = config.rageSpeedMultiplier;
+
+                // 报纸贴图挂在僵尸身上，跟随其移动。
+                const paper = this.add.rectangle(zombie.x - 22, zombie.y + 4, 34, 44, 0xfafafa)
+                    .setStrokeStyle(2, 0x9e9e9e);
+                zombie.paper = paper;
+
+                // 若僵尸被其他途径（如爆炸直接扣本体血）消灭，一并清掉报纸贴图。
+                zombie.once('destroy', () => { if (paper.active) paper.destroy(); });
+
+                // 受击钩子：狂暴前，子弹先打报纸，报纸吸满伤害；打空触发狂暴。
+                zombie.hitHook = (damage) => {
+                    if (zombie.isEnraged) return false; // 狂暴后伤害直接进本体
+                    zombie.paperHp -= damage;
+                    // 被打表现：报纸抖一下、随血量变暗
+                    this.tweens.add({ targets: paper, angle: { from: -6, to: 6 }, yoyo: true, duration: 60 });
+                    paper.setFillStyle(0xfafafa, Math.max(0.35, zombie.paperHp / config.paperHp));
+                    if (zombie.paperHp <= 0) {
+                        this.enrage(zombie);
+                    }
+                    return true; // 报纸完全挡下这次伤害
+                };
+
+                // 每帧：让报纸跟随僵尸。速度合成由 update() 里统一的
+                // getZombieSpeedMultiplier 处理（狂暴倍率只在狂暴态才 >1），
+                // 因此这里不接管走/挡/啃逻辑，返回 false 走默认路径即可。
+                zombie.abilityUpdate = (time, delta, blockingPlant) => {
+                    if (zombie.paper && zombie.paper.active) {
+                        zombie.paper.x = zombie.x - 22;
+                        zombie.paper.y = zombie.y + 4;
+                    }
+                    return false;
+                };
+            },
+            // 拉伴舞：进场后按节奏（有冷却）从自身前后召唤成组的伴舞僵尸，
+            // 直到达到召唤上限。伴舞就是普通僵尸，走默认逻辑，不再挂能力。
+            summon: (zombie, config) => {
+                zombie.summonInterval = config.summonInterval;
+                zombie.dancersPerSummon = config.dancersPerSummon;
+                zombie.maxSummons = config.maxSummons;
+                zombie.summonsDone = 0;
+                // 首次召唤留一点进场缓冲，别一入场就铺开。
+                zombie.nextSummonTime = 0;
+
+                zombie.abilityUpdate = (time, delta, blockingPlant) => {
+                    if (zombie.nextSummonTime === 0) {
+                        zombie.nextSummonTime = time + zombie.summonInterval;
+                    } else if (zombie.summonsDone < zombie.maxSummons && time > zombie.nextSummonTime) {
+                        this.summonDancers(zombie);
+                        zombie.summonsDone++;
+                        zombie.nextSummonTime = time + zombie.summonInterval;
+                    }
+                    // 不接管走/挡/啃，舞者本体照默认逻辑推进。
+                    return false;
+                };
+            }
+            // 后续能力（dig）在此按同样的方式挂钩即可。
+        };
+    }
+
+    // 从舞者前后各生成一只普通伴舞僵尸（成组、带节奏，由 abilityUpdate 控制冷却）。
+    // 伴舞是纯 NORMAL 僵尸，不挂任何能力，走 update() 的默认走/挡/啃逻辑。
+    summonDancers(dancer) {
+        const data = ZOMBIES.NORMAL;
+        // 在舞者前方(左)、后方(右)交替落点，避免一帧铺满同一处。
+        const offsets = [-70, 70, -120, 120];
+        for (let i = 0; i < dancer.dancersPerSummon; i++) {
+            const x = dancer.x + offsets[i % offsets.length];
+            this.spawnBackupDancer(data, dancer.row, x);
+        }
+        // 召唤表现：舞者身上一圈节奏光环。
+        const ring = this.add.circle(dancer.x, dancer.y, 30, 0x9c27b0, 0.4);
+        this.tweens.add({ targets: ring, scale: 2, alpha: 0, duration: 500, onComplete: () => ring.destroy() });
+    }
+
+    // 生成一只普通伴舞僵尸（无能力），复用与 spawnZombie 一致的属性初始化。
+    spawnBackupDancer(data, row, x) {
+        const y = this.startY + row * GRID.CELL_SIZE + GRID.CELL_SIZE / 2;
+        const zombie = this.physics.add.sprite(x, y, 'normal');
+        zombie.row = row;
+        zombie.hp = data.hp;
+        zombie.speed = data.speed;
+        zombie.damage = data.damage;
+        zombie.lastAttackTime = 0;
+        zombie.isSlowed = false;
+        zombie.isEnraged = false;
+        this.zombies.add(zombie);
+
+        // 出场表现：从地里冒出来。
+        zombie.setScale(0).setAlpha(0.6);
+        this.tweens.add({ targets: zombie, scale: 1, alpha: 1, duration: 300, ease: 'Back.out' });
+    }
+
+    // 一次性的普通→狂暴状态切换：撕报、变色、置狂暴位。加速由合成规则处理。
+    enrage(zombie) {
+        if (zombie.isEnraged) return;
+        zombie.isEnraged = true;
+
+        // 撕报表现：报纸飞散淡出后销毁。
+        if (zombie.paper && zombie.paper.active) {
+            const paper = zombie.paper;
+            zombie.paper = null;
+            this.impactEmitter.emitParticleAt(paper.x, paper.y, 12);
+            this.tweens.add({
+                targets: paper,
+                y: paper.y - 40, angle: 160, alpha: 0, scaleX: 0.2,
+                duration: 350, ease: 'Cubic.out',
+                onComplete: () => paper.destroy()
+            });
+        }
+
+        // 变色：进入狂暴色调（若正被冰冻减速，refreshZombieTint 会让减速色优先）。
+        this.refreshZombieTint(zombie);
+        this.tweens.add({ targets: zombie, scaleX: 1.1, scaleY: 1.1, yoyo: true, duration: 120 });
+    }
+
+    poleVault(zombie, plant) {
+        zombie.isVaulting = true;
+        zombie.hasVaulted = true;
+        zombie.body.setVelocityX(0);
+
+        // Land just past (to the left of) the plant, so it clears the block and
+        // this plant can no longer be eaten by this zombie.
+        const landX = plant.x - GRID.CELL_SIZE * 0.5;
+        const baseY = zombie.y;
+
+        // Pole visual: a stick that swings out and vanishes as the zombie launches.
+        const pole = this.add.rectangle(zombie.x + 16, zombie.y + 10, 6, 72, 0xcaa472).setOrigin(0.5, 1);
+        pole.setRotation(-0.15);
+        this.tweens.add({
+            targets: pole,
+            rotation: -1.3,
+            alpha: 0,
+            duration: 480,
+            ease: 'Cubic.in',
+            onComplete: () => pole.destroy()
+        });
+
+        // Horizontal travel to the landing point.
+        this.tweens.add({
+            targets: zombie,
+            x: landX,
+            duration: 500,
+            ease: 'Sine.inOut'
+        });
+
+        // Vertical arc: hop up and come back down to the row's baseline.
+        this.tweens.add({
+            targets: zombie,
+            y: baseY - 90,
+            duration: 250,
+            yoyo: true,
+            ease: 'Sine.out',
+            onComplete: () => {
+                zombie.y = baseY;
+                zombie.isVaulting = false;
+            }
+        });
+    }
+
     spawnZombie() {
         const types = Object.keys(ZOMBIES);
         const typeKey = Phaser.Math.RND.pick(types);
@@ -346,6 +544,13 @@ export class PlayScene extends Phaser.Scene {
         zombie.damage = data.damage;
         zombie.lastAttackTime = 0;
         zombie.isSlowed = false;
+        zombie.isEnraged = false;
+
+        // Wire this zombie's ability hook from the dispatch table, if it has one.
+        // The installer gets the zombie plus its `abilityConfig` tunables from constants.
+        if (data.ability && this.zombieAbilities[data.ability]) {
+            this.zombieAbilities[data.ability](zombie, data.abilityConfig || {});
+        }
 
         this.zombies.add(zombie);
 
@@ -355,20 +560,58 @@ export class PlayScene extends Phaser.Scene {
 
     handleBulletHit(bullet, zombie) {
         this.impactEmitter.emitParticleAt(bullet.x, bullet.y, 10);
+        bullet.destroy();
+        this.receiveHit(zombie, 20, bullet.isIce);
+    }
 
-        if (bullet.isIce) {
+    // Single hit-routing entry point for everything that damages a zombie.
+    // Abilities may install `zombie.hitHook(damage)` to intercept damage before
+    // it reaches the body hp (e.g. the newspaper's paper shield). The hook
+    // returns true when it fully absorbs the hit. This is the shared受击入口
+    // that later abilities (dancer/miner) plug into alongside `abilityUpdate`.
+    receiveHit(zombie, damage, isIce) {
+        // Status effects apply to the zombie regardless of what absorbs the damage,
+        // so ice always slows even while the paper is still up.
+        if (isIce) {
             zombie.isSlowed = true;
-            zombie.setTint(0x00ffff);
-            // reset slow after some time if not hit again is not implemented but can be
         }
 
-        bullet.destroy();
-        zombie.hp -= 20;
-        if (!bullet.isIce) zombie.setTint(0xff6666);
-        this.time.delayedCall(100, () => { if (zombie.active && !zombie.isSlowed) zombie.clearTint(); });
+        // Give an ability a chance to soak the damage first.
+        if (zombie.hitHook && zombie.hitHook(damage)) {
+            this.refreshZombieTint(zombie);
+            return;
+        }
+
+        zombie.hp -= damage;
+
+        // Hit flash, then fall back to the status-driven tint.
+        if (!isIce) zombie.setTint(0xff6666);
+        this.time.delayedCall(100, () => { if (zombie.active) this.refreshZombieTint(zombie); });
+        this.refreshZombieTint(zombie);
 
         if (zombie.hp <= 0) {
             zombie.destroy();
+        }
+    }
+
+    // Composable speed rule: rage and slow stack multiplicatively.
+    // enraged (×rageSpeedMultiplier) × slowed/frozen (×0.5). An enraged zombie
+    // hit by ice ends up at 2 × 0.5 = 1× — the slow visibly cancels the rage.
+    getZombieSpeedMultiplier(zombie) {
+        let mult = 1;
+        if (zombie.isEnraged) mult *= (zombie.rageSpeedMultiplier || 1);
+        if (zombie.isSlowed) mult *= 0.5;
+        return mult;
+    }
+
+    // Single source of truth for status tint priority: slow(ice) > enraged > none.
+    refreshZombieTint(zombie) {
+        if (zombie.isSlowed) {
+            zombie.setTint(0x00ffff);
+        } else if (zombie.isEnraged) {
+            zombie.setTint(0xff3333);
+        } else {
+            zombie.clearTint();
         }
     }
 
