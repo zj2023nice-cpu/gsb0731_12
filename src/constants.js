@@ -83,3 +83,25 @@ export const ZOMBIES = {
     DANCING: { hp: 300, speed: 25, damage: 10, color: COLORS.DANCING, name: '舞者僵尸', ability: 'summon' },
     DIGGER: { hp: 200, speed: 30, damage: 10, color: COLORS.DIGGER, name: '矿工僵尸', ability: 'dig' }
 };
+
+// 僵尸能力数值表。键与 ZOMBIES 中各僵尸的 ability 字段一一对应（大写），
+// 能力的触发条件、倍率、表现时长统一收在这里，场景代码不裸写数值。
+// 后续 summon（舞者）、dig（矿工）的数值也按同口径加在这张表里。
+export const ABILITIES = {
+    // 撑杆僵尸 'jump'：碰到第一株植物时越过它落到后方
+    JUMP: {
+        POLE_COLOR: 0x8d6e63, // 撑杆颜色
+        RISE: 80,             // 腾空高度（像素）
+        DURATION: 450,        // 跳跃总时长（毫秒）
+        LAND_CELLS: 0.8,      // 落点在被跳植物后方多少格
+        POLE_FADE: 300        // 杆子消失表现时长（毫秒）
+    },
+    // 读报僵尸 'rage'：报纸是独立血条，先于本体承伤；
+    // 报纸血量掉光那一刻一次性完成撕报、变色、提速
+    RAGE: {
+        NEWSPAPER_HP: 60,     // 报纸独立血条
+        SPEED_MULT: 3,        // 狂暴移速倍率，与寒冰减速按乘法叠加
+        TINT: 0xff5555,       // 狂暴色调
+        TEAR_FADE: 350        // 撕报表现时长（毫秒）
+    }
+};
