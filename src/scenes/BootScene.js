@@ -132,5 +132,21 @@ export class BootScene extends Phaser.Scene {
                 g.fillCircle(49, 22, 3);
             });
         });
+
+        // Newspaper prop (held by NEWSPAPER zombie) — separate key from zombie body texture
+        draw('newspaper_prop', 54, 62, (g) => {
+            g.fillStyle(0xffffff, 1);
+            g.fillRoundedRect(1, 1, 52, 60, 3);
+            g.lineStyle(2, 0xbdbdbd, 1);
+            g.strokeRoundedRect(1, 1, 52, 60, 3);
+            g.fillStyle(0x1a1a1a, 1);
+            g.fillRect(7, 8, 40, 7);
+            g.fillStyle(0x424242, 1);
+            g.fillRect(7, 21, 40, 3);
+            g.fillRect(7, 28, 40, 3);
+            g.fillRect(7, 35, 40, 3);
+            g.fillRect(7, 42, 26, 3);
+            g.fillRect(7, 49, 32, 3);
+        });
     }
 }
